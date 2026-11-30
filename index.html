@@ -3,97 +3,170 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Walkie</title>
+<meta name="theme-color" content="#101a2b">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%2314243b'/%3E%3Cpath d='m24 24 6-14' stroke='%23ffbe4b' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='31' cy='9' r='4' fill='%23ffbe4b'/%3E%3Crect x='19' y='22' width='29' height='35' rx='7' fill='%234adec9'/%3E%3Crect x='23' y='27' width='20' height='8' rx='2' fill='%2314243b'/%3E%3Cpath d='M25 40h16m-16 5h16' stroke='%2314243b' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='46' cy='24' r='3' fill='%23ff7768'/%3E%3C/svg%3E">
+<title>Walkie-Talkie</title>
 <style>
   :root {
-    --bg: #14171c;
-    --fg: #e8ebf0;
-    --muted: #8a93a1;
-    --idle: #2a313b;
-    --live: #ff5a3c;
-    --listen: #3cc88a;
+    color-scheme: dark;
+    --bg: #101a2b;
+    --panel: rgba(24, 38, 58, .88);
+    --fg: #edf4f6;
+    --muted: #94a6b8;
+    --idle: #26374c;
+    --line: rgba(183, 207, 225, .13);
+    --accent: #4adec9;
+    --live: #ff7768;
+    --listen: #4adec9;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  html, body { height: 100%; margin: 0; }
+  html, body { min-height: 100%; margin: 0; }
   body {
-    background: var(--bg);
+    min-height: 100vh;
+    min-height: 100svh;
+    background:
+      radial-gradient(ellipse at 50% 34%, rgba(52, 116, 132, .2), transparent 44%),
+      radial-gradient(ellipse at 12% 90%, rgba(50, 81, 126, .18), transparent 45%),
+      var(--bg);
     color: var(--fg);
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 2rem;
-    padding: env(safe-area-inset-top) 1rem env(safe-area-inset-bottom);
+    justify-content: space-between;
+    gap: 1.5rem;
+    padding: max(1.5rem, env(safe-area-inset-top)) 1.25rem max(1.1rem, env(safe-area-inset-bottom));
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
   }
-  #status { color: var(--muted); font-size: 1.1rem; min-height: 1.5em; text-align: center; }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    width: min(100%, 28rem);
+    padding: .25rem .15rem;
+  }
+  .brand-mark { width: 2.75rem; height: 2.75rem; flex: none; }
+  .brand-copy { display: grid; gap: .08rem; }
+  .brand-name { font-size: 1.08rem; font-weight: 720; letter-spacing: -.025em; }
+  .brand-tagline { color: var(--muted); font-size: .68rem; letter-spacing: .13em; text-transform: uppercase; }
+  #surface {
+    width: min(100%, 28rem);
+    padding: clamp(1.4rem, 6vw, 2.25rem);
+    border: 1px solid var(--line);
+    border-radius: 1.5rem;
+    background: linear-gradient(145deg, rgba(33, 51, 74, .94), var(--panel));
+    box-shadow: 0 1.5rem 5rem rgba(0, 0, 0, .28), inset 0 1px rgba(255, 255, 255, .035);
+    backdrop-filter: blur(16px);
+  }
+  #status { color: var(--muted); font-size: .98rem; min-height: 1.5em; text-align: center; }
   button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+  button:disabled { cursor: wait; opacity: .62; }
+  button:not(:disabled) { transition: transform .18s ease, filter .18s ease, background-color .18s ease; }
+  button:not(:disabled):hover { filter: brightness(1.08); transform: translateY(-1px); }
   #app {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 1.25rem;
-    width: min(100%, 28rem);
+    gap: 1.5rem;
+    width: 100%;
   }
   #status, #host-settings { width: 100%; }
-  #login { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
-  #login-form { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
-  #host-settings { display: flex; flex-direction: column; align-items: center; gap: .75rem; }
+  #login { display: flex; flex-direction: column; align-items: center; gap: 1.15rem; width: 100%; text-align: center; }
+  #login-status { color: var(--muted); line-height: 1.5; }
+  #login-form { display: flex; flex-direction: column; align-items: center; gap: .85rem; width: 100%; }
+  #host-settings { display: flex; flex-direction: column; align-items: center; gap: .8rem; }
   #password-form { display: flex; flex-direction: column; align-items: center; gap: .75rem; width: 100%; }
   #password, #host-password {
-    font: inherit; color: var(--fg); background: var(--idle);
-    border: 1px solid var(--muted); border-radius: .5rem; padding: .8rem 1rem;
+    width: min(100%, 20rem);
+    font: inherit; color: var(--fg); background: rgba(9, 18, 31, .45);
+    border: 1px solid var(--line); border-radius: .8rem; padding: .85rem 1rem;
+    outline: none;
+    transition: border-color .18s ease, box-shadow .18s ease;
   }
-  #host-password { width: min(100%, 18rem); }
+  #password:focus, #host-password:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(74, 222, 201, .12); }
+  #password::placeholder, #host-password::placeholder { color: #788da2; }
   #login-button, #password-save, #password-toggle, #password-cancel {
-    background: var(--fg); color: var(--bg);
-    padding: .8rem 1.5rem; border-radius: 999px; font-weight: 600;
+    background: var(--accent); color: #10232c;
+    padding: .78rem 1.4rem; border-radius: 999px; font-weight: 700;
   }
   #password-toggle, #password-cancel { background: var(--idle); color: var(--fg); }
-  #access-status, #password-status { color: var(--muted); text-align: center; }
+  #access-status, #password-status { color: var(--muted); font-size: .88rem; line-height: 1.5; text-align: center; }
+  #password-status:empty { display: none; }
   #connect {
-    background: var(--fg); color: var(--bg);
-    padding: 1rem 2rem; border-radius: 999px; font-size: 1.2rem; font-weight: 600;
+    min-width: 10rem;
+    background: var(--accent); color: #10232c;
+    padding: .9rem 2rem; border-radius: 999px; font-size: 1.08rem; font-weight: 720;
+    box-shadow: 0 .45rem 1.6rem rgba(74, 222, 201, .16);
   }
   #talk {
     display: none;
-    width: min(70vw, 18rem); aspect-ratio: 1; border-radius: 50%;
-    background: var(--idle); font-size: 1.4rem; font-weight: 600;
+    width: min(68vw, 17rem); aspect-ratio: 1; border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, .1);
+    background: radial-gradient(circle at 50% 35%, #354a61, var(--idle) 72%);
+    box-shadow: 0 .8rem 2rem rgba(0, 0, 0, .2), inset 0 1px rgba(255, 255, 255, .06);
+    font-size: 1.13rem; font-weight: 650;
     touch-action: none;
-    transition: background .1s, transform .1s;
+    transition: background .15s, transform .15s, box-shadow .15s;
   }
-  #talk.live { background: var(--live); transform: scale(.96); }
-  #talk.listening { background: var(--listen); color: #08150f; }
-  :focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
+  #talk.live { background: var(--live); transform: scale(.97); box-shadow: 0 0 0 .55rem rgba(255, 119, 104, .12), 0 1rem 2.5rem rgba(255, 119, 104, .19); }
+  #talk.listening { background: var(--listen); color: #10232c; }
+  .footer { color: #73869b; font-size: .76rem; letter-spacing: .015em; text-align: center; }
+  .footer span { color: #a4b5c5; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+  @media (max-width: 420px) {
+    body { gap: 1rem; padding-left: 1rem; padding-right: 1rem; }
+    #surface { border-radius: 1.2rem; }
+    #talk { width: min(66vw, 15rem); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+  }
 </style>
 </head>
 <body>
-  <div id="login" hidden>
-    <div id="login-status">Enter the password given by the host</div>
-    <form id="login-form">
-      <input id="password" type="password" autocomplete="current-password" placeholder="Host password" required>
-      <button id="login-button" type="submit">Unlock</button>
-    </form>
-  </div>
-  <div id="app" hidden>
-    <div id="status">Tap connect to start</div>
-    <div id="host-settings" hidden>
-      <div id="access-status"></div>
-      <button id="password-toggle" type="button">Set password</button>
-      <form id="password-form" hidden>
-        <input id="host-password" type="password" autocomplete="new-password" placeholder="New password" required>
-        <button id="password-save" type="submit">Save password</button>
-        <button id="password-cancel" type="button">Cancel</button>
-      </form>
-      <div id="password-status" role="status"></div>
+  <header class="brand">
+    <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+      <rect width="64" height="64" rx="15" fill="#14243b"/>
+      <path d="m24 24 6-14" stroke="#ffbe4b" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="31" cy="9" r="4" fill="#ffbe4b"/>
+      <rect x="19" y="22" width="29" height="35" rx="7" fill="#4adec9"/>
+      <rect x="23" y="27" width="20" height="8" rx="2" fill="#14243b"/>
+      <path d="M25 40h16m-16 5h16" stroke="#14243b" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="46" cy="24" r="3" fill="#ff7768"/>
+    </svg>
+    <div class="brand-copy">
+      <span class="brand-name">Walkie-Talkie</span>
+      <span class="brand-tagline">Your private voice channel</span>
     </div>
-    <button id="connect">Connect</button>
-    <button id="talk">Hold to talk</button>
-  </div>
+  </header>
+  <main id="surface">
+    <div id="login" hidden>
+      <div id="login-status">Enter the password given by the host</div>
+      <form id="login-form">
+        <input id="password" type="password" autocomplete="current-password" placeholder="Host password" required>
+        <button id="login-button" type="submit">Unlock</button>
+      </form>
+    </div>
+    <div id="app" hidden>
+      <div id="status">Tap connect to start</div>
+      <div id="host-settings" hidden>
+        <div id="access-status"></div>
+        <button id="password-toggle" type="button">Set password</button>
+        <form id="password-form" hidden>
+          <input id="host-password" type="password" autocomplete="new-password" placeholder="New password" required>
+          <button id="password-save" type="submit">Save password</button>
+          <button id="password-cancel" type="button">Cancel</button>
+        </form>
+        <div id="password-status" role="status"></div>
+      </div>
+      <button id="connect">Connect</button>
+      <button id="talk">Hold to talk</button>
+    </div>
+  </main>
+  <footer class="footer">Made by <span>Mohammad Mostafavi</span>, 2026</footer>
 
 <script>
 const role = new URLSearchParams(location.search).get('role') === 'host' ? 'host' : 'user';
