@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 
@@ -39,7 +40,7 @@ type message struct {
 
 type client struct {
 	conn *websocket.Conn
-	role string // "phone" or "laptop"
+	role string // "user" or "host"
 	send chan message
 }
 
@@ -56,21 +57,29 @@ type authManager struct {
 }
 
 func (a *authManager) authenticated(r *http.Request) bool {
+	_, authenticated := a.status(r)
+	return authenticated
+}
+
+func (a *authManager) status(r *http.Request) (bool, bool) {
 	cookie, err := r.Cookie("walkie_session")
-	if err != nil {
-		return false
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.password == "" {
+		return false, true
+	}
+	if err != nil {
+		return true, false
+	}
 	expires, ok := a.sessions[cookie.Value]
 	if !ok {
-		return false
+		return true, false
 	}
 	if !time.Now().Before(expires) {
 		delete(a.sessions, cookie.Value)
-		return false
+		return true, false
 	}
-	return true
+	return true, true
 }
 
 func (a *authManager) login(w http.ResponseWriter, r *http.Request) {
@@ -84,10 +93,6 @@ func (a *authManager) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(r.FormValue("password")), []byte(a.password)) != 1 {
-		http.Error(w, "incorrect password", http.StatusUnauthorized)
-		return
-	}
 	token := make([]byte, 32)
 	if _, err := rand.Read(token); err != nil {
 		http.Error(w, "could not create session", http.StatusInternalServerError)
@@ -97,8 +102,32 @@ func (a *authManager) login(w http.ResponseWriter, r *http.Request) {
 	session := base64.RawURLEncoding.EncodeToString(token)
 	expires := time.Now().Add(12 * time.Hour)
 	a.mu.Lock()
+	if a.password == "" || subtle.ConstantTimeCompare([]byte(r.FormValue("password")), []byte(a.password)) != 1 {
+		a.mu.Unlock()
+		http.Error(w, "incorrect password", http.StatusUnauthorized)
+		return
+	}
 	a.sessions[session] = expires
 	a.mu.Unlock()
+	setSessionCookie(w, session, expires)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *authManager) setPassword(password string) (string, time.Time, error) {
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		return "", time.Time{}, err
+	}
+	session := base64.RawURLEncoding.EncodeToString(token)
+	expires := time.Now().Add(12 * time.Hour)
+	a.mu.Lock()
+	a.password = password
+	a.sessions = map[string]time.Time{session: expires}
+	a.mu.Unlock()
+	return session, expires, nil
+}
+
+func setSessionCookie(w http.ResponseWriter, session string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "walkie_session",
 		Value:    session,
@@ -109,7 +138,20 @@ func (a *authManager) login(w http.ResponseWriter, r *http.Request) {
 		Secure:   true,
 		SameSite: http.SameSiteStrictMode,
 	})
-	w.WriteHeader(http.StatusNoContent)
+}
+
+func isHostLocalRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	return err == nil && origin.Scheme == "https" && origin.Host == r.Host &&
+		origin.User == nil && origin.Path == "" && origin.RawQuery == "" && origin.Fragment == ""
 }
 
 func (h *hub) add(c *client) {
@@ -125,6 +167,18 @@ func (h *hub) remove(c *client) {
 		close(c.send)
 	}
 	h.mu.Unlock()
+}
+
+func (h *hub) disconnectAll() {
+	h.mu.Lock()
+	clients := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.Unlock()
+	for _, c := range clients {
+		c.conn.Close()
+	}
 }
 
 // broadcast sends to every client with the given role ("" = everyone).
@@ -153,8 +207,8 @@ var upgrader = websocket.Upgrader{
 
 func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	role := r.URL.Query().Get("role")
-	if role != "phone" && role != "laptop" {
-		http.Error(w, "role must be phone or laptop", http.StatusBadRequest)
+	if role != "user" && role != "host" {
+		http.Error(w, "role must be user or host", http.StatusBadRequest)
 		return
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
@@ -179,9 +233,9 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	other := "laptop"
-	if role == "laptop" {
-		other = "phone"
+	other := "host"
+	if role == "host" {
+		other = "user"
 	}
 	for {
 		typ, data, err := conn.ReadMessage()
@@ -206,15 +260,15 @@ func (h *hub) setPTT(on bool) {
 	h.broadcast("", websocket.TextMessage, []byte(fmt.Sprintf(`{"type":"ptt","on":%t}`, on)))
 }
 
-// runHotkey makes a global hold-to-talk key. While held, the laptop page
-// is told to stream your mic to the phone.
+// runHotkey makes a global hold-to-talk key. While held, the host page
+// is told to stream your mic to the user.
 func (h *hub) runHotkey(key hotkey.Key, name string) {
 	hk := hotkey.New(nil, key)
 	if err := hk.Register(); err != nil {
 		log.Printf("could not register hotkey %s: %v", name, err)
 		return
 	}
-	log.Printf("hold %s anywhere to talk to the phone", name)
+	log.Printf("hold %s anywhere to talk to the user", name)
 	for {
 		select {
 		case <-hk.Keydown():
@@ -239,14 +293,6 @@ func lanIPs() []net.IP {
 	return ips
 }
 
-func newSessionPassword() (string, error) {
-	token := make([]byte, 18)
-	if _, err := rand.Read(token); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(token), nil
-}
-
 func openBrowser(target string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
@@ -263,8 +309,8 @@ func openBrowser(target string) error {
 	return cmd.Process.Release()
 }
 
-// loadOrCreateCert reuses cert.pem/key.pem so the phone only has to accept
-// the certificate warning once. Delete both files if your laptop's IP changes.
+// loadOrCreateCert reuses cert.pem/key.pem so user devices only have to accept
+// the certificate warning once. Delete both files if the host's IP changes.
 func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 	if c, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
 		return c, nil
@@ -303,19 +349,44 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
+func passwordHandler(auth *authManager, h *hub) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !isHostLocalRequest(r) {
+			http.Error(w, "password can only be set from the host device", http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		newPassword := r.FormValue("password")
+		if newPassword == "" {
+			http.Error(w, "password cannot be empty", http.StatusBadRequest)
+			return
+		}
+		session, expires, err := auth.setPassword(newPassword)
+		if err != nil {
+			log.Printf("set password: %v", err)
+			http.Error(w, "could not set password", http.StatusInternalServerError)
+			return
+		}
+		h.disconnectAll()
+		setSessionCookie(w, session, expires)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func main() {
 	addr := flag.String("addr", ":8443", "listen address")
-	password := flag.String("password", "", "shared password (generated if omitted)")
+	password := flag.String("password", "", "optional shared password")
 	flag.Parse()
 
-	if *password == "" {
-		var err error
-		*password, err = newSessionPassword()
-		if err != nil {
-			log.Fatal("generate session password: ", err)
-		}
-		fmt.Printf("  Session password: %s\n", *password)
-	}
 	exePath, err := os.Executable()
 	if err != nil {
 		log.Fatal("find executable location: ", err)
@@ -345,12 +416,15 @@ func main() {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !auth.authenticated(r) {
+		required, authenticated := auth.status(r)
+		w.Header().Set("X-Password-Required", strconv.FormatBool(required))
+		if !authenticated {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("/password", passwordHandler(auth, h))
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		if !auth.authenticated(r) {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
@@ -369,16 +443,20 @@ func main() {
 	if err != nil {
 		log.Fatal("get listening port: ", err)
 	}
-	laptopURL := fmt.Sprintf("https://localhost:%s/?role=laptop", port)
+	hostURL := fmt.Sprintf("https://localhost:%s/?role=host", port)
 	fmt.Println()
-	fmt.Printf("  On your laptop, open:  %s\n", laptopURL)
+	fmt.Printf("  On the host, open:     %s\n", hostURL)
 	for _, ip := range lanIPs() {
-		fmt.Printf("  On the phone, open:    https://%s:%s/\n", ip, port)
+		fmt.Printf("  On a user device, open: https://%s:%s/?role=user\n", ip, port)
 	}
-	fmt.Println("  Password protection is enabled.")
+	if *password == "" {
+		fmt.Println("  Password protection starts off; anyone who can reach the server can connect.")
+	} else {
+		fmt.Println("  Password protection is enabled.")
+	}
 	fmt.Println()
 
-	if err := openBrowser(laptopURL); err != nil {
+	if err := openBrowser(hostURL); err != nil {
 		log.Printf("could not open browser: %v", err)
 	}
 

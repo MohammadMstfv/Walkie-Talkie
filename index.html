@@ -14,6 +14,7 @@
     --listen: #3cc88a;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { height: 100%; margin: 0; }
   body {
     background: var(--bg);
@@ -31,16 +32,29 @@
   }
   #status { color: var(--muted); font-size: 1.1rem; min-height: 1.5em; text-align: center; }
   button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+  #app {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.25rem;
+    width: min(100%, 28rem);
+  }
+  #status, #host-settings { width: 100%; }
   #login { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
   #login-form { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
-  #password {
+  #host-settings { display: flex; flex-direction: column; align-items: center; gap: .75rem; }
+  #password-form { display: flex; flex-direction: column; align-items: center; gap: .75rem; width: 100%; }
+  #password, #host-password {
     font: inherit; color: var(--fg); background: var(--idle);
     border: 1px solid var(--muted); border-radius: .5rem; padding: .8rem 1rem;
   }
-  #login-button {
+  #host-password { width: min(100%, 18rem); }
+  #login-button, #password-save, #password-toggle, #password-cancel {
     background: var(--fg); color: var(--bg);
     padding: .8rem 1.5rem; border-radius: 999px; font-weight: 600;
   }
+  #password-toggle, #password-cancel { background: var(--idle); color: var(--fg); }
+  #access-status, #password-status { color: var(--muted); text-align: center; }
   #connect {
     background: var(--fg); color: var(--bg);
     padding: 1rem 2rem; border-radius: 999px; font-size: 1.2rem; font-weight: 600;
@@ -58,21 +72,31 @@
 </style>
 </head>
 <body>
-  <div id="login">
-    <div id="login-status">Enter the password given by the person running Walkie</div>
+  <div id="login" hidden>
+    <div id="login-status">Enter the password given by the host</div>
     <form id="login-form">
-      <input id="password" type="password" autocomplete="current-password" placeholder="Session password" required>
+      <input id="password" type="password" autocomplete="current-password" placeholder="Host password" required>
       <button id="login-button" type="submit">Unlock</button>
     </form>
   </div>
   <div id="app" hidden>
     <div id="status">Tap connect to start</div>
+    <div id="host-settings" hidden>
+      <div id="access-status"></div>
+      <button id="password-toggle" type="button">Set password</button>
+      <form id="password-form" hidden>
+        <input id="host-password" type="password" autocomplete="new-password" placeholder="New password" required>
+        <button id="password-save" type="submit">Save password</button>
+        <button id="password-cancel" type="button">Cancel</button>
+      </form>
+      <div id="password-status" role="status"></div>
+    </div>
     <button id="connect">Connect</button>
     <button id="talk">Hold to talk</button>
   </div>
 
 <script>
-const role = new URLSearchParams(location.search).get('role') === 'laptop' ? 'laptop' : 'phone';
+const role = new URLSearchParams(location.search).get('role') === 'host' ? 'host' : 'user';
 const $login = document.getElementById('login');
 const $loginStatus = document.getElementById('login-status');
 const $loginForm = document.getElementById('login-form');
@@ -80,11 +104,20 @@ const $password = document.getElementById('password');
 const $loginButton = document.getElementById('login-button');
 const $app = document.getElementById('app');
 const $status = document.getElementById('status');
+const $hostSettings = document.getElementById('host-settings');
+const $accessStatus = document.getElementById('access-status');
+const $passwordToggle = document.getElementById('password-toggle');
+const $passwordForm = document.getElementById('password-form');
+const $hostPassword = document.getElementById('host-password');
+const $passwordSave = document.getElementById('password-save');
+const $passwordCancel = document.getElementById('password-cancel');
+const $passwordStatus = document.getElementById('password-status');
 const $connect = document.getElementById('connect');
 const $talk = document.getElementById('talk');
 
 let ws, ctx;
 let transmitting = false;
+let audioStarted = false;
 let nextPlay = 0;
 
 // Runs on the audio thread: batches mic samples into ~43 ms chunks.
@@ -109,12 +142,33 @@ function setStatus(t) { $status.textContent = t; }
 async function checkAuth() {
   try {
     const response = await fetch('/auth');
-    if (response.ok) {
-      $login.hidden = true;
-      $app.hidden = false;
+    if (!response.ok && response.status !== 401) {
+      throw new Error(response.statusText || 'request failed');
     }
+    const passwordRequired = response.headers.get('X-Password-Required') === 'true';
+    if (role === 'host') {
+      $hostSettings.hidden = false;
+      $accessStatus.textContent = passwordRequired
+        ? 'Password protection is on for this run.'
+        : 'No password is set. Anyone who can reach this server can connect.';
+      $passwordToggle.textContent = passwordRequired ? 'Change password' : 'Set password';
+    }
+    if (response.status === 401) {
+      $app.hidden = true;
+      $login.hidden = false;
+      $loginStatus.textContent = role === 'host'
+        ? 'Enter the host password to continue'
+        : 'Enter the password given by the host';
+      return false;
+    }
+    $login.hidden = true;
+    $app.hidden = false;
+    return true;
   } catch (err) {
-    $loginStatus.textContent = 'Could not check the session: ' + err.message;
+    $login.hidden = true;
+    $app.hidden = false;
+    setStatus('Could not check the session: ' + err.message);
+    return false;
   }
 }
 
@@ -137,6 +191,7 @@ $loginForm.addEventListener('submit', async e => {
     $password.value = '';
     $login.hidden = true;
     $app.hidden = false;
+    if (audioStarted) connectWS();
   } catch (err) {
     $loginStatus.textContent = 'Could not sign in: ' + err.message;
   } finally {
@@ -144,10 +199,50 @@ $loginForm.addEventListener('submit', async e => {
   }
 });
 
+$passwordToggle.addEventListener('click', () => {
+  $passwordStatus.textContent = '';
+  $passwordForm.hidden = !$passwordForm.hidden;
+  if (!$passwordForm.hidden) $hostPassword.focus();
+});
+
+$passwordCancel.addEventListener('click', () => {
+  $hostPassword.value = '';
+  $passwordForm.hidden = true;
+  $passwordStatus.textContent = '';
+});
+
+$passwordForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  $passwordSave.disabled = true;
+  $passwordStatus.textContent = 'Saving password…';
+  try {
+    const response = await fetch('/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ password: $hostPassword.value })
+    });
+    if (!response.ok) {
+      $passwordStatus.textContent = response.status === 403
+        ? 'Password can only be set from the host device.'
+        : 'Could not save password: ' + response.statusText;
+      return;
+    }
+    $hostPassword.value = '';
+    $passwordForm.hidden = true;
+    $passwordStatus.textContent = 'Password protection enabled for this run.';
+    await checkAuth();
+    if (audioStarted) connectWS();
+  } catch (err) {
+    $passwordStatus.textContent = 'Could not save password: ' + err.message;
+  } finally {
+    $passwordSave.disabled = false;
+  }
+});
+
 function setTransmitting(on) {
   transmitting = on;
   $talk.classList.toggle('live', on);
-  $talk.textContent = on ? 'Talking…' : (role === 'laptop' ? 'Hold to talk (or hold F8)' : 'Hold to talk');
+  $talk.textContent = on ? 'Talking…' : (role === 'host' ? 'Hold to talk (or hold F8)' : 'Hold to talk');
 }
 
 async function start() {
@@ -175,21 +270,39 @@ async function start() {
   }
   $connect.style.display = 'none';
   $talk.style.display = 'block';
+  audioStarted = true;
   setTransmitting(false);
   connectWS();
 }
 
 function connectWS() {
+  if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
   ws = new WebSocket(`wss://${location.host}/ws?role=${role}`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => setStatus(role === 'laptop' ? 'Listening for your roommate' : 'Connected');
-  ws.onclose = () => { setStatus('Reconnecting…'); setTimeout(connectWS, 1000); };
+  ws.onopen = () => setStatus(role === 'host' ? 'Connected. Waiting for a user.' : 'Connected');
+  ws.onclose = async () => {
+    try {
+      const response = await fetch('/auth');
+      if (response.status === 401) {
+        $app.hidden = true;
+        $login.hidden = false;
+        $loginStatus.textContent = role === 'host'
+          ? 'Enter the host password to continue'
+          : 'Enter the password given by the host';
+        return;
+      }
+    } catch (err) {
+      setStatus('Checking connection…');
+    }
+    setStatus('Reconnecting…');
+    setTimeout(connectWS, 1000);
+  };
   ws.onmessage = e => {
     if (typeof e.data === 'string') {
       const msg = JSON.parse(e.data);
       if (msg.type === 'ptt') {
-        if (role === 'laptop') setTransmitting(msg.on);
-        else setStatus(msg.on ? 'They are replying…' : 'Connected');
+        if (role === 'host') setTransmitting(msg.on);
+        else setStatus(msg.on ? 'The host is replying…' : 'Connected');
       }
     } else {
       playFrame(e.data);
@@ -236,6 +349,7 @@ $talk.addEventListener('pointerdown', e => {
   $talk.addEventListener(t, () => setTransmitting(false)));
 $talk.addEventListener('contextmenu', e => e.preventDefault());
 
+$hostSettings.hidden = role !== 'host';
 checkAuth();
 </script>
 </body>
