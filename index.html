@@ -33,8 +33,6 @@
   button { font: inherit; color: inherit; border: 0; cursor: pointer; }
   #login { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
   #login-form { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
-  #setup-help { max-width: 32rem; color: var(--muted); text-align: center; line-height: 1.5; }
-  #setup-help a { color: var(--fg); }
   #password {
     font: inherit; color: var(--fg); background: var(--idle);
     border: 1px solid var(--muted); border-radius: .5rem; padding: .8rem 1rem;
@@ -61,12 +59,7 @@
 </head>
 <body>
   <div id="login">
-    <div id="login-status">Enter the session password shown in the server terminal</div>
-    <div id="setup-help">
-      First setup: <a href="/walkie-ca.crt">download the CA certificate</a>, compare its SHA-256
-      fingerprint with the server terminal, and install it as trusted on both devices.
-      Do not enter the password until the browser trusts the server certificate.
-    </div>
+    <div id="login-status">Enter the password given by the person running Walkie</div>
     <form id="login-form">
       <input id="password" type="password" autocomplete="current-password" placeholder="Session password" required>
       <button id="login-button" type="submit">Unlock</button>

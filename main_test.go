@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
-	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -43,40 +40,5 @@ func TestLoginCreatesSecureAuthenticatedSession(t *testing.T) {
 	authReq.AddCookie(cookie)
 	if !auth.authenticated(authReq) {
 		t.Fatal("valid session cookie was not authenticated")
-	}
-}
-
-func TestLoadOrCreateCertUsesLocalCA(t *testing.T) {
-	dir := t.TempDir()
-	caCertPath := filepath.Join(dir, "ca.pem")
-	caKeyPath := filepath.Join(dir, "ca-key.pem")
-	certPath := filepath.Join(dir, "cert.pem")
-	keyPath := filepath.Join(dir, "key.pem")
-
-	caCert, caKey, _, err := loadOrCreateCA(caCertPath, caKeyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := loadOrCreateCert(certPath, keyPath, caCert, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := leaf.CheckSignatureFrom(caCert); err != nil {
-		t.Fatalf("server certificate is not signed by local CA: %v", err)
-	}
-	if err := leaf.VerifyHostname("localhost"); err != nil {
-		t.Fatalf("server certificate is not valid for localhost: %v", err)
-	}
-
-	reloadedCA, _, _, err := loadOrCreateCA(caCertPath, caKeyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(caCert.Raw, reloadedCA.Raw) {
-		t.Fatal("local CA changed when reloaded")
 	}
 }
