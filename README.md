@@ -39,14 +39,14 @@ An optional `-password` argument can set a password at startup. Setting it throu
 - A simple push-to-talk intercom between two devices on a trusted home network.
 - Hands-free replies from the host using the global **F8** key.
 
-## Problems and trade-offs
+## Problems faced and trade-offs
 
-- **Running it outside VS Code — fixed:** the executable starts the server and opens the host page automatically.
+- **Running it outside VS Code — fixed:** I first was running the server using go in the vs code like I was used to, but now the executable starts the server and opens the host page automatically.
 - **Browser microphone restrictions — worked around:** browsers require a user gesture and microphone permission, so each device still needs one click on **Connect**.
-- **HTTPS and certificate warnings — worked around:** the app creates and reuses a local self-signed certificate. The warning is expected, but only proceed when you opened the Walkie address printed by the app.
+- **HTTPS and certificate warnings — worked around:** the app creates and reuses a local self-signed certificate. The warning is expected, but only proceed when you opened the Walkie address printed by the app. I could go a little deeper to it, but then it needed more steps for users to setup, which I needed it to be as easy as possible for users. So yeah, just a local key.
 - **Changing Wi-Fi or IP addresses — workaround:** the certificate contains the host's network addresses from when it was created. If the host's IP changes and the phone gets a certificate error, close Walkie, delete `cert.pem` and `key.pem` beside the executable, then start it again. The new certificate will need to be accepted.
 - **Password setup — fixed with a limitation:** the password can only be set from the host device. It is optional and is not saved across restarts, so a fresh run starts without one unless `-password` is provided.
-- **Hotkey conflicts — workaround:** if F8 cannot be registered or conflicts with another app, use the host's on-screen hold-to-talk button.
+- **Hotkey conflicts — workaround:** if F8 cannot be registered or conflicts with another app, use the host's on-screen hold-to-talk button. Not the best way, but okay for me now.
 - **Network quality and range — accepted for now:** voice quality depends on the Wi-Fi connection. This is a local-network app, not an internet relay service.
 
 ## Security notes
