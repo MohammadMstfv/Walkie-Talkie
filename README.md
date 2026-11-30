@@ -33,6 +33,21 @@ The server listens on port `8443` by default. You can change it with `-addr`, fo
 
 An optional `-password` argument can set a password at startup. Setting it through the host page is easier; passwords set there apply only until the executable is closed.
 
+## Windows executable icon
+
+The Windows icon is embedded from `walkie.ico` in the checked-in resource file. Build the executable from the repository root to apply it:
+
+```powershell
+go build -o walkie.exe .
+```
+
+To update the icon, replace `walkie.ico` and regenerate the resource with [go-winres](https://github.com/tc-hib/go-winres):
+
+```powershell
+go install github.com/tc-hib/go-winres@v0.3.3
+go-winres simply --arch amd64 --icon .\walkie.ico --product-name "Walkie-Talkie" --file-description "Local push-to-talk voice channel" --original-filename walkie.exe
+```
+
 ## Use cases
 
 - Staying in touch with a roommate while gaming, without switching apps or pausing.
