@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Walkie</title>
+<style>
+  :root {
+    --bg: #14171c;
+    --fg: #e8ebf0;
+    --muted: #8a93a1;
+    --idle: #2a313b;
+    --live: #ff5a3c;
+    --listen: #3cc88a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2rem;
+    padding: env(safe-area-inset-top) 1rem env(safe-area-inset-bottom);
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #status { color: var(--muted); font-size: 1.1rem; min-height: 1.5em; text-align: center; }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+  #login { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
+  #login-form { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
+  #setup-help { max-width: 32rem; color: var(--muted); text-align: center; line-height: 1.5; }
+  #setup-help a { color: var(--fg); }
+  #password {
+    font: inherit; color: var(--fg); background: var(--idle);
+    border: 1px solid var(--muted); border-radius: .5rem; padding: .8rem 1rem;
+  }
+  #login-button {
+    background: var(--fg); color: var(--bg);
+    padding: .8rem 1.5rem; border-radius: 999px; font-weight: 600;
+  }
+  #connect {
+    background: var(--fg); color: var(--bg);
+    padding: 1rem 2rem; border-radius: 999px; font-size: 1.2rem; font-weight: 600;
+  }
+  #talk {
+    display: none;
+    width: min(70vw, 18rem); aspect-ratio: 1; border-radius: 50%;
+    background: var(--idle); font-size: 1.4rem; font-weight: 600;
+    touch-action: none;
+    transition: background .1s, transform .1s;
+  }
+  #talk.live { background: var(--live); transform: scale(.96); }
+  #talk.listening { background: var(--listen); color: #08150f; }
+  :focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
+</style>
+</head>
+<body>
+  <div id="login">
+    <div id="login-status">Enter the session password shown in the server terminal</div>
+    <div id="setup-help">
+      First setup: <a href="/walkie-ca.crt">download the CA certificate</a>, compare its SHA-256
+      fingerprint with the server terminal, and install it as trusted on both devices.
+      Do not enter the password until the browser trusts the server certificate.
+    </div>
+    <form id="login-form">
+      <input id="password" type="password" autocomplete="current-password" placeholder="Session password" required>
+      <button id="login-button" type="submit">Unlock</button>
+    </form>
+  </div>
+  <div id="app" hidden>
+    <div id="status">Tap connect to start</div>
+    <button id="connect">Connect</button>
+    <button id="talk">Hold to talk</button>
+  </div>
+
+<script>
+const role = new URLSearchParams(location.search).get('role') === 'laptop' ? 'laptop' : 'phone';
+const $login = document.getElementById('login');
+const $loginStatus = document.getElementById('login-status');
+const $loginForm = document.getElementById('login-form');
+const $password = document.getElementById('password');
+const $loginButton = document.getElementById('login-button');
+const $app = document.getElementById('app');
+const $status = document.getElementById('status');
+const $connect = document.getElementById('connect');
+const $talk = document.getElementById('talk');
+
+let ws, ctx;
+let transmitting = false;
+let nextPlay = 0;
+
+// Runs on the audio thread: batches mic samples into ~43 ms chunks.
+const workletSrc = `
+class Capture extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(2048); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0][0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this.buf[this.n++] = ch[i];
+      if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice()); this.n = 0; }
+    }
+    return true;
+  }
+}
+registerProcessor('capture', Capture);
+`;
+
+function setStatus(t) { $status.textContent = t; }
+
+async function checkAuth() {
+  try {
+    const response = await fetch('/auth');
+    if (response.ok) {
+      $login.hidden = true;
+      $app.hidden = false;
+    }
+  } catch (err) {
+    $loginStatus.textContent = 'Could not check the session: ' + err.message;
+  }
+}
+
+$loginForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  $loginButton.disabled = true;
+  $loginStatus.textContent = 'Checking password…';
+  try {
+    const response = await fetch('/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ password: $password.value })
+    });
+    if (!response.ok) {
+      $loginStatus.textContent = response.status === 401
+        ? 'Incorrect password. Try again.'
+        : 'Could not sign in: ' + response.statusText;
+      return;
+    }
+    $password.value = '';
+    $login.hidden = true;
+    $app.hidden = false;
+  } catch (err) {
+    $loginStatus.textContent = 'Could not sign in: ' + err.message;
+  } finally {
+    $loginButton.disabled = false;
+  }
+});
+
+function setTransmitting(on) {
+  transmitting = on;
+  $talk.classList.toggle('live', on);
+  $talk.textContent = on ? 'Talking…' : (role === 'laptop' ? 'Hold to talk (or hold F8)' : 'Hold to talk');
+}
+
+async function start() {
+  $connect.disabled = true;
+  try {
+    ctx = new AudioContext();
+    await ctx.resume();
+    const mic = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    const url = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' }));
+    await ctx.audioWorklet.addModule(url);
+    const src = ctx.createMediaStreamSource(mic);
+    const node = new AudioWorkletNode(ctx, 'capture');
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
+    src.connect(node); node.connect(silent); silent.connect(ctx.destination);
+    node.port.onmessage = e => {
+      if (transmitting && ws && ws.readyState === 1) sendFrame(e.data);
+    };
+  } catch (err) {
+    setStatus('Could not start audio: ' + err.message);
+    $connect.disabled = false;
+    return;
+  }
+  $connect.style.display = 'none';
+  $talk.style.display = 'block';
+  setTransmitting(false);
+  connectWS();
+}
+
+function connectWS() {
+  ws = new WebSocket(`wss://${location.host}/ws?role=${role}`);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => setStatus(role === 'laptop' ? 'Listening for your roommate' : 'Connected');
+  ws.onclose = () => { setStatus('Reconnecting…'); setTimeout(connectWS, 1000); };
+  ws.onmessage = e => {
+    if (typeof e.data === 'string') {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'ptt') {
+        if (role === 'laptop') setTransmitting(msg.on);
+        else setStatus(msg.on ? 'They are replying…' : 'Connected');
+      }
+    } else {
+      playFrame(e.data);
+    }
+  };
+}
+
+// Frame format: 4-byte little-endian sample rate, then 16-bit little-endian mono PCM.
+function sendFrame(f32) {
+  const buf = new ArrayBuffer(4 + f32.length * 2);
+  const dv = new DataView(buf);
+  dv.setUint32(0, ctx.sampleRate, true);
+  for (let i = 0; i < f32.length; i++) {
+    const s = Math.max(-1, Math.min(1, f32[i]));
+    dv.setInt16(4 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  ws.send(buf);
+}
+
+function playFrame(data) {
+  const dv = new DataView(data);
+  const rate = dv.getUint32(0, true);
+  const n = (data.byteLength - 4) >> 1;
+  const buf = ctx.createBuffer(1, n, rate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) ch[i] = dv.getInt16(4 + i * 2, true) / 32768;
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  const now = ctx.currentTime;
+  // Small jitter buffer when a burst starts; reset if we drift too far behind or ahead.
+  if (nextPlay < now + 0.02 || nextPlay > now + 0.5) nextPlay = now + 0.08;
+  src.start(nextPlay);
+  nextPlay += buf.duration;
+}
+
+$connect.addEventListener('click', start);
+
+$talk.addEventListener('pointerdown', e => {
+  $talk.setPointerCapture(e.pointerId);
+  setTransmitting(true);
+});
+['pointerup', 'pointercancel'].forEach(t =>
+  $talk.addEventListener(t, () => setTransmitting(false)));
+$talk.addEventListener('contextmenu', e => e.preventDefault());
+
+checkAuth();
+</script>
+</body>
+</html>
