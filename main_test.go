@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,5 +41,19 @@ func TestLoginCreatesSecureAuthenticatedSession(t *testing.T) {
 	authReq.AddCookie(cookie)
 	if !auth.authenticated(authReq) {
 		t.Fatal("valid session cookie was not authenticated")
+	}
+}
+
+func TestNewSessionPasswordIsURLSafe(t *testing.T) {
+	password, err := newSessionPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := base64.RawURLEncoding.DecodeString(password)
+	if err != nil {
+		t.Fatalf("generated password is not URL-safe base64: %v", err)
+	}
+	if len(token) != 18 {
+		t.Fatalf("decoded password length = %d, want 18", len(token))
 	}
 }

@@ -19,6 +19,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -236,6 +239,30 @@ func lanIPs() []net.IP {
 	return ips
 }
 
+func newSessionPassword() (string, error) {
+	token := make([]byte, 18)
+	if _, err := rand.Read(token); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(token), nil
+}
+
+func openBrowser(target string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", target)
+	case "darwin":
+		cmd = exec.Command("open", target)
+	default:
+		cmd = exec.Command("xdg-open", target)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
 // loadOrCreateCert reuses cert.pem/key.pem so the phone only has to accept
 // the certificate warning once. Delete both files if your laptop's IP changes.
 func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
@@ -278,13 +305,23 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 
 func main() {
 	addr := flag.String("addr", ":8443", "listen address")
-	password := flag.String("password", "", "shared password required to connect")
+	password := flag.String("password", "", "shared password (generated if omitted)")
 	flag.Parse()
 
 	if *password == "" {
-		log.Fatal("set a password with -password")
+		var err error
+		*password, err = newSessionPassword()
+		if err != nil {
+			log.Fatal("generate session password: ", err)
+		}
+		fmt.Printf("  Session password: %s\n", *password)
 	}
-	cert, err := loadOrCreateCert("cert.pem", "key.pem")
+	exePath, err := os.Executable()
+	if err != nil {
+		log.Fatal("find executable location: ", err)
+	}
+	appDir := filepath.Dir(exePath)
+	cert, err := loadOrCreateCert(filepath.Join(appDir, "cert.pem"), filepath.Join(appDir, "key.pem"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -324,19 +361,31 @@ func main() {
 
 	go h.runHotkey(hotkey.KeyF8, "F8")
 
-	_, port, _ := net.SplitHostPort(*addr)
+	listener, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal("listen: ", err)
+	}
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		log.Fatal("get listening port: ", err)
+	}
+	laptopURL := fmt.Sprintf("https://localhost:%s/?role=laptop", port)
 	fmt.Println()
-	fmt.Printf("  On your laptop, open:  https://localhost:%s/?role=laptop\n", port)
+	fmt.Printf("  On your laptop, open:  %s\n", laptopURL)
 	for _, ip := range lanIPs() {
 		fmt.Printf("  On the phone, open:    https://%s:%s/\n", ip, port)
 	}
 	fmt.Println("  Password protection is enabled.")
 	fmt.Println()
 
+	if err := openBrowser(laptopURL); err != nil {
+		log.Printf("could not open browser: %v", err)
+	}
+
 	srv := &http.Server{
 		Addr:      *addr,
 		Handler:   mux,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
 	}
-	log.Fatal(srv.ListenAndServeTLS("", ""))
+	log.Fatal(srv.ServeTLS(listener, "", ""))
 }
